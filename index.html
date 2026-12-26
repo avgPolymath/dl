@@ -10,17 +10,34 @@
 <!--
   FitShala channel-attribution redirect page.
   On load: reads its own ?c= param + its utm_campaign key (kept only if it passes the
-  shape check; utm_source and utm_medium are never sent) + navigator.userAgent,
-  fires ONE PostHog capture (channel_link_opened, sendBeacon transport) with
-  $set_once first_channel, then window.location.replace() to the correct app store.
+  shape check; the page never copies utm_source or utm_medium into the event) + navigator.userAgent,
+  sends one channel_link_opened event when the SDK loads within 2.5 seconds (sendBeacon
+  transport), then window.location.replace() to the correct app store.
   Events go to the PostHog DEV project (326099) — the PROD project stays
   app-usage-only.
+
+  What the page keeps (count-only; ticket TD-261025-01; decided 22 Nov):
+    no cookie         — the SDK runs with persistence set to memory, so it writes no cookie.
+    no local storage  — nothing is written to the device, in any store.
+    no person profile — the SDK is set to create none, so no person profile is created.
+                        The event still carries the SDK's random per-visit id.
+    one event         — the channel_link_opened event, sent when the SDK loads within 2.5 seconds,
+                        with channel, target_store and, only when the key passes the shape
+                        check, utm_campaign. The two health events fire only on a failure path.
+  Whether PostHog keeps the visitor's IP address is the PostHog DEV project's own
+  switch (founder, L-011); this page does not control it.
+
+  K4 in test_link_page.mjs proves the page never copies utm_source or utm_medium into the event;
+  that test runs no SDK. Whatever the SDK adds by itself (for example the page URL with its query
+  string, the referrer, device fields) is checked on one real event before the page is published
+  (ticket TD-261025-01).
 
   Health events (failure instrumentation, best-effort, never block the redirect):
     redirect_fallback_fired — SDK was up but the loaded-callback path didn't
                               redirect within 2.5s (count may have been lost).
     redirect_page_error     — window.onerror caught a JS exception; user was
-                              delivered to the store via the safe URL.
+                              delivered to the store (the safe URL, if the error came
+                              before the store was chosen).
   A fully blocked SDK (ad-blocker/offline) is inherently invisible: the user
   still redirects at 2.5s; the count is accepted as lost.
 
@@ -64,7 +81,7 @@
 
   // ---- 1. Resolve channel from own ?c= param (closed enum) ----
   const params = new URLSearchParams(window.location.search);
-  const VALID_BUCKETS = ['reddit', 'gym_qr', 'producthunt', 'whatsapp', 'referral', 'other', 'instagram', 'creator', 'trainer'];
+  const VALID_BUCKETS = ['reddit', 'gym_qr', 'producthunt', 'whatsapp', 'referral', 'other', 'instagram', 'creator', 'trainer', 'portfolio', 'x'];
   const rawC = params.get('c');
   let channel;
   if (rawC === null || rawC === '') {
@@ -99,8 +116,7 @@
   // ---- Build capture properties ----
   const props = {
     channel: channel,
-    target_store: target_store,
-    $set_once: { first_channel: channel }                 // first write wins; never overwritten
+    target_store: target_store
   };
   // utm_campaign ONLY as the shape-checked campaign key (step 1b); a key that
   // fails the shape is left out. utm_source and utm_medium are never copied:
@@ -117,7 +133,8 @@
   // navigation — then redirect immediately. No grace-timer race at all.
   posthog.init('phc_HbEWSS5XL2OBW7vIj7GHNEWaOAdiH9MxbVc2fYpJ2c9', {
     api_host: 'https://us.i.posthog.com',
-    person_profiles: 'always',
+    persistence: 'memory',                               // no cookie, no local storage
+    person_profiles: 'never',                            // no person profile: one event, no person
     autocapture: false,
     capture_pageview: false,
     disable_session_recording: true,
